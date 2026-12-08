@@ -1,0 +1,32 @@
+{
+  "name": "NextIoT OTA",
+  "version": "0.6.1",
+  "description": "Signed NextIoT updates over the air with rollback, and CA changes from the console. Needs NextIoT Core.",
+  "keywords": [
+    "iot",
+    "nextiot",
+    "telemetry",
+    "mqtt",
+    "ota",
+    "esp32",
+    "esp8266"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nextlabs-iot/nextiot-arduino-ota.git"
+  },
+  "homepage": "https://github.com/nextlabs-iot/nextiot-arduino-ota",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "NextLabs",
+      "maintainer": true
+    }
+  ],
+  "frameworks": "arduino",
+  "platforms": [
+    "espressif32",
+    "espressif8266"
+  ],
+  "headers": "NextIoTOta.h"
+}

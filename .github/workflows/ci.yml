@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    # The checks the Arduino Library Manager runs, at their strictest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Arduino Lint 1.3.0
+        run: |
+          version="1.3.0"
+          archive="arduino-lint_${version}_Linux_64bit.tar.gz"
+          url="https://github.com/arduino/arduino-lint/releases/download/${version}"
+          curl --fail --location --silent --show-error --output "${RUNNER_TEMP}/${archive}" "${url}/${archive}"
+          curl --fail --location --silent --show-error --output "${RUNNER_TEMP}/checksums.txt" "${url}/${version}-checksums.txt"
+          (cd "${RUNNER_TEMP}" && grep " ${archive}$" checksums.txt | sha256sum --check -)
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" arduino-lint
+      - name: Lint (as a submission until the Library Manager lists the library, then as an update)
+        run: |
+          name="$(sed -n 's/^name=//p' library.properties)"
+          if curl --fail --location --silent --show-error https://downloads.arduino.cc/libraries/library_index.json.gz \
+              | gunzip | python3 -c 'import json, sys; sys.exit(0 if sys.argv[1] in {l["name"] for l in json.load(sys.stdin)["libraries"]} else 1)' "${name}"; then
+            mode=update
+          else
+            mode=submit
+          fi
+          echo "Library Manager mode: ${mode}"
+          "${RUNNER_TEMP}/arduino-lint" --compliance strict --library-manager "${mode}"
+
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: esp32:esp32
+            version: 3.3.10
+            fqbn: esp32:esp32:esp32
+            index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - platform: esp8266:esp8266
+            version: 3.1.2
+            fqbn: esp8266:esp8266:nodemcuv2
+            index_url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Arduino CLI 1.5.1
+        run: |
+          version="1.5.1"
+          archive="arduino-cli_${version}_Linux_64bit.tar.gz"
+          url="https://github.com/arduino/arduino-cli/releases/download/v${version}"
+          curl --fail --location --silent --show-error --output "${archive}" "${url}/${archive}"
+          curl --fail --location --silent --show-error --output checksums.txt "${url}/${version}-checksums.txt"
+          grep " ${archive}$" checksums.txt | sha256sum --check -
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf "${archive}" -C "${HOME}/.local/bin" arduino-cli
+          rm "${archive}" checksums.txt
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+      - name: Install the board package (the library needs no other library)
+        run: |
+          arduino-cli config init
+          arduino-cli core update-index --additional-urls "${{ matrix.index_url }}"
+          arduino-cli core install "${{ matrix.platform }}@${{ matrix.version }}" --additional-urls "${{ matrix.index_url }}"
+
+      - name: Compile every example
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for example in examples/*/; do
+            echo "::group::${example}"
+            arduino-cli compile --fqbn "${{ matrix.fqbn }}" --library "${GITHUB_WORKSPACE}" "${example}"
+            echo "::endgroup::"
+          done

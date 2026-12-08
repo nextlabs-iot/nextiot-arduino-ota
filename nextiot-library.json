@@ -1,0 +1,30 @@
+{
+  "key": "nextiot-ota",
+  "name": "NextIoT OTA",
+  "version": "0.6.1",
+  "framework": "arduino",
+  "description": "Signed updates over the air (Ed25519 manifest, SHA-256 image, rollback on ESP32) and CA changes from the console's Certificates page. The Ed25519 check is part of the library. Needs NextIoT Core; NextIoT Control for 'check for update now' and CA changes.",
+  "platforms": [
+    "esp32",
+    "esp8266"
+  ],
+  "dependencies": [
+    {
+      "name": "NextIoT Core",
+      "version": ">=0.6.1",
+      "key": "nextiot-core"
+    }
+  ],
+  "compatibility": {
+    "arduino_esp32": ">=3.0",
+    "arduino_esp8266": ">=3.1"
+  },
+  "examples": [
+    {
+      "key": "OtaUpdate",
+      "title": "Updates over the air",
+      "description": "Signed over-the-air updates with automatic rollback on ESP32.",
+      "path": "examples/OtaUpdate"
+    }
+  ]
+}
