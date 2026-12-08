@@ -70,11 +70,16 @@ jobs:
           tar -xzf "${archive}" -C "${HOME}/.local/bin" arduino-cli
           rm "${archive}" checksums.txt
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-      - name: Install the board package (the library needs no other library)
+      - name: Install the board package (no third-party libraries needed)
         run: |
           arduino-cli config init
           arduino-cli core update-index --additional-urls "${{ matrix.index_url }}"
           arduino-cli core install "${{ matrix.platform }}@${{ matrix.version }}" --additional-urls "${{ matrix.index_url }}"
+      - name: Fetch NextIoT Core (this module depends on it)
+        run: |
+          version="$(sed -n 's/^version=//p' library.properties)"
+          git clone --quiet --depth 1 --branch "${version}" https://github.com/nextlabs-iot/nextiot-arduino-core "${RUNNER_TEMP}/nextiot-core" \
+            || git clone --quiet --depth 1 https://github.com/nextlabs-iot/nextiot-arduino-core "${RUNNER_TEMP}/nextiot-core"
 
       - name: Compile every example
         run: |
@@ -82,6 +87,6 @@ jobs:
           shopt -s nullglob
           for example in examples/*/; do
             echo "::group::${example}"
-            arduino-cli compile --fqbn "${{ matrix.fqbn }}" --library "${GITHUB_WORKSPACE}" "${example}"
+            arduino-cli compile --fqbn "${{ matrix.fqbn }}" --library "${GITHUB_WORKSPACE}" --library "${RUNNER_TEMP}/nextiot-core" "${example}"
             echo "::endgroup::"
           done
