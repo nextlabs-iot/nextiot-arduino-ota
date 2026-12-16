@@ -40,9 +40,9 @@ void loop() {
 2. Or download the zips, from **NextIoT > Libraries** or from each library's
    [releases](https://github.com/nextlabs-iot/nextiot-arduino-ota/releases), and add each with
    **Sketch > Include Library > Add .ZIP Library...**
-3. Boards: *esp32* by Espressif 3.x, *esp8266* 3.1, *Raspberry Pi
-   Pico/RP2040/RP2350* by Earle F. Philhower 6.5 or newer (Pico W, Pico 2 W), or
-   *Arduino UNO R4 Boards* 1.6 or newer (UNO R4 WiFi).
+3. Boards: *esp32* by Espressif 3.x or *esp8266* 3.1. Updates over the air
+   need the flash layout of those two; on the Pico W and the UNO R4 WiFi the
+   other NextIoT modules work, this one does not.
 
 No library from anyone else is needed: JSON, MQTT and the Ed25519 check are
 part of the NextIoT libraries; the rest comes with the board package.

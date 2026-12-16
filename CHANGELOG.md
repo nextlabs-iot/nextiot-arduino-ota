@@ -2,6 +2,58 @@
 
 The library is pre-1.0: the API can still change between minor versions.
 
+## 0.7.0
+
+- **A smaller outbox: an hour offline fits.** Readings waiting to be sent no
+  longer sit in RAM as JSON (about 430 bytes for ten values, every metric
+  name and unit repeated). Names and units are kept once and a reading holds
+  only its time and values: about 140 bytes, so an hour of readings every
+  10 s takes about 50 KB instead of 160 KB. The JSON is written when a batch
+  goes out, and is the same as before.
+- **The outbox never takes the last of the memory.** Whatever
+  `setQueueSize()` allows, the oldest unsent reading goes when free memory
+  falls below 48 KB (ESP32, Pico), 16 KB (ESP8266) or 4 KB (UNO R4), so a
+  long outage cannot starve TLS or the sketch. `droppedSamples()` counts it
+  and `queueError()` says why.
+- **Readings taken before the clock is set keep their time.** A device that
+  starts without a connection used to send those readings without a time
+  (NextIoT then stamped them on arrival). They now keep their `millis()` and
+  get the real time once the clock is set.
+- **Fixed: a device stopped for 3 to 4 s out of every 5 when another device
+  used its ID.** The broker closes a session when another client connects
+  with the same client ID (the device ID). The two devices reconnected every
+  5 s, and each time MQTT was down the device also asked for commands over
+  HTTPS, a 3 s TLS handshake inside `loop()`. Now:
+  - after three connections in a row that the broker closes within 30 s,
+    the device says so (`lastError()` and a warning on the Logs tab: "is
+    another device using the ID ...?"), and each further one doubles the
+    wait before reconnecting, up to 60 s; failed connection attempts back
+    off the same way. A connection that lasts resets it;
+  - with `setHttpFallback(true)`, HTTPS carries data and commands only once
+    MQTT has been out of reach for 30 s, so a quick reconnect costs no HTTPS
+    request.
+- **TLS handshakes give up after 15 s** (ESP32). The core waited up to 120 s,
+  inside `loop()`, on a link that had gone quiet.
+- **Wi-Fi set on the device wins over the sketch's.** A network set on the
+  phone page or over Serial was replaced by the sketch's `setWifi()` network
+  at the next restart. Now it stays, until firmware with a different network
+  in `setWifi()` arrives: the newest change counts. Only a fingerprint of the
+  sketch's network is kept to tell.
+- **`set_wifi` from the console** (opt in with `allowRemoteWifi()`):
+  `{"ssid": "...", "password": "..."}` moves the device to another network.
+  It restarts on it, and if it cannot join it within 90 s it goes back to
+  the network it had and logs a warning, so a mistyped password never leaves
+  a device out of reach. `switchWifi(ssid, password)` does the same from the
+  sketch.
+- `wifiRssi()` (dBm, 0 while not connected) and `outboxBytes()`; `nextiot
+  show` prints the outbox's RAM, free memory and the signal.
+- Fixed two `-Wextra` warnings (an enum compared with a number, a sign
+  mismatch).
+- NextIoTMqtt and NextIoTOta list NextIoTControl among their dependencies:
+  their examples use it, and the Library Manager now installs it with them.
+- The NextIoTOta readme listed the Pico W and the UNO R4 among its boards;
+  updates over the air are ESP32 and ESP8266 only.
+
 ## 0.6.1
 
 - **MIT license, public repositories, Library Manager.** The library is MIT

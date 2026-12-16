@@ -1,6 +1,6 @@
 {
   "name": "NextIoT OTA",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Signed NextIoT updates over the air with rollback, and CA changes from the console. Needs NextIoT Core.",
   "keywords": [
     "iot",
