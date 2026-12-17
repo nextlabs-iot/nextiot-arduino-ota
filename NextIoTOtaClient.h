@@ -66,6 +66,11 @@ struct NextIoTOtaConfig {
   // accepts only that key afterwards. Set both to pin it from the start.
   String otaKeyId;
   String otaPublicKey;
+  // Told each step of an update it found (downloading, how far, installing,
+  // running it after the restart) and why one failed (warn = true). Routine
+  // checks that find nothing say nothing. NextIoT OTA writes these to the log.
+  // `downloading`: said while the download's connection is open.
+  std::function<void(bool warn, const String& message, bool downloading)> onProgress;
 };
 
 
@@ -117,6 +122,10 @@ class NextIoTOtaClient {
   bool verifyManifest(const String& payload, const String& signature, const String& keyId, const String& offeredKey);
   void scheduleNextCheck();
   bool installOffer(const String& responseBody);
+  void say(bool warn, const String& message, bool downloading = false) const;
+  // Sets lastError_, tells onProgress that `version` was not installed and
+  // returns false.
+  bool notInstalled(const String& version, const String& error);
   void settlePendingBoot();
   void applyCheckInterval(const String& seconds, bool remember);
 };

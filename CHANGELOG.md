@@ -2,6 +2,28 @@
 
 The library is pre-1.0: the API can still change between minor versions.
 
+## 0.7.1
+
+- **Updates say what they do.** An update used to download, install and
+  restart without a word. Now each step is a line on the Logs tab and
+  Serial: the version found and its size, every 25 % of the download, how
+  long it took and that the device restarts into it, and after the restart
+  "Running <version> after the update". A routine check that finds nothing
+  says nothing.
+- **Fixed: some failed updates gave no reason.** A download that answered
+  an HTTP error, lost its connection or could not be read left `lastError()`
+  empty. Every failure now sets it and logs "Update <version> not
+  installed: <why>" as a warning.
+- **Fixed: `set_wifi` lost the readings waiting on the device.** The device
+  restarted to join the new network and again to go back when it could not,
+  and readings kept in RAM went with each restart. It now switches in place.
+  On a NextIoT server that has this release the console also hides the
+  password and forgets it once the device has answered.
+- `NextIoTOtaConfig::onProgress` (NextIoT OTA's own client) receives these
+  lines, for sketches that use the client without NextIoT.
+- Clearer reasons while readings wait offline, for example "Wi-Fi is not
+  connected: readings wait on the device until it is back".
+
 ## 0.7.0
 
 - **A smaller outbox: an hour offline fits.** Readings waiting to be sent no

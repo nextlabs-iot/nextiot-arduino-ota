@@ -69,6 +69,13 @@ bool NextIoTOta::begin() {
 #if defined(ESP32) && defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
   config.rollbackSupported = true;
 #endif
+  NextIoTCore& iot = iot_;
+  config.onProgress = [&iot](bool warn, const String& message, bool downloading) {
+    iot.log(warn ? NextIoTCore::Warn : NextIoTCore::Info, message);
+    // An update holds loop() and ends in a restart: send the line now, but
+    // not while the download's own connection is open.
+    if (!downloading) iot.flushLogs(true);
+  };
   client_.reset(new NextIoTOtaClient(config));
   client_->begin();
   return true;

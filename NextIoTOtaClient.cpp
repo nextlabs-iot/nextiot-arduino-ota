@@ -334,6 +334,18 @@ bool NextIoTOtaClient::checkNow() {
 }
 
 
+void NextIoTOtaClient::say(bool warn, const String& message, bool downloading) const {
+  if (config_.onProgress) config_.onProgress(warn, message, downloading);
+}
+
+
+bool NextIoTOtaClient::notInstalled(const String& version, const String& error) {
+  lastError_ = error;
+  say(true, String("Update ") + version + " not installed: " + error);
+  return false;
+}
+
+
 bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const NextIoTJson offer = NextIoTJson::parse(responseBody);
   if (!offer.isObject()) {
@@ -346,10 +358,11 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const String offeredKey = offer["signing_public_key"].str();
   const uint32_t releaseId = offer["release_id"].uint();
   const uint32_t buildNumber = offer["build_number"].uint();
+  // For messages only: what is installed is decided by the signed manifest.
+  const String version = offer["version"].str().length() ? offer["version"].str() : String(buildNumber);
   if (!verifyManifest(manifestPayload, signature, signingKeyId, offeredKey)) {
-    if (!lastError_.length()) lastError_ = "OTA signature verification failed";
     reportEvent(eventId("signature"), releaseId, "signature_failure");
-    return false;
+    return notInstalled(version, lastError_.length() ? lastError_ : String("OTA signature verification failed"));
   }
 
   std::vector<uint8_t> manifest;
@@ -357,15 +370,13 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const uint32_t artifactId = offer["artifact_id"].uint();
   if (!nextiotReadSignedArtifact(manifestPayload.c_str(), releaseId, buildNumber, artifactId,
                                  config_.projectKey.c_str(), manifest, selected)) {
-    lastError_ = "OTA offer does not match its signed manifest";
-    return false;
+    return notInstalled(version, "OTA offer does not match its signed manifest");
   }
   // buildNumber is the signed manifest's (checked equal above).
   if (buildNumber <= config_.currentBuildNumber &&
       (!offer["action"].equals("rollback") ||
        !nextiotMayPinOfferedKey(config_.apiBaseUrl.c_str(), config_.rootCaPem))) {
-    lastError_ = "OTA downgrade needs an explicit rollback over verified HTTPS";
-    return false;
+    return notInstalled(version, "OTA downgrade needs an explicit rollback over verified HTTPS");
   }
 
   const String token = offer["download_token"].str();
@@ -374,24 +385,24 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const String expectedSha = selected["sha256"].str();
   const size_t expectedSize = selected["size_bytes"].uint();
   if (!expectedSize || expectedSha.length() != 64) {
-    lastError_ = "OTA artifact missing from signed manifest";
     reportEvent(eventId("manifest"), releaseId, "download_failed", R"({"error_code":"artifact_not_in_manifest"})");
-    return false;
+    return notInstalled(version, "OTA artifact missing from signed manifest");
   }
 
   const int scheme = config_.apiBaseUrl.indexOf("://");
   const int path = config_.apiBaseUrl.indexOf('/', scheme + 3);
   const String origin = path < 0 ? config_.apiBaseUrl : config_.apiBaseUrl.substring(0, path);
   if (!downloadUrl.startsWith(origin + "/")) {
-    lastError_ = "OTA download must stay on the configured server";
-    return false;
+    return notInstalled(version, "OTA download must stay on the configured server");
   }
 
+  say(false, String("Update ") + version + " found (" + String((expectedSize + 1023) / 1024) +
+                 " KB): downloading; the device restarts into it when done");
   NextIoTTransport transport(config_.rootCaPem);
   HTTPClient http;
   if (!transport.begin(http, downloadUrl)) {
     reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"bad_download_url"})");
-    return false;
+    return notInstalled(version, "the download address is not valid");
   }
   http.addHeader("Authorization", String("Bearer ") + token);
   http.addHeader("X-NextIoT-Device-Id", config_.deviceId);
@@ -400,14 +411,14 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   if (status != 200) {
     http.end();
     reportEvent(eventId("download"), releaseId, "download_failed", String(R"({"error_code":"http_)") + status + "\"}");
-    return false;
+    return notInstalled(version, status < 0 ? String("download failed (") + HTTPClient::errorToString(status) + ")"
+                                            : String("download answered HTTP ") + status);
   }
   reportEvent(eventId("download"), releaseId, "download_started");
   if (!Update.begin(expectedSize)) {
-    lastError_ = "OTA application does not fit the available update partition";
     http.end();
     reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"no_space_for_update"})");
-    return false;
+    return notInstalled(version, "OTA application does not fit the available update partition");
   }
 
   Sha256 sha256;
@@ -415,6 +426,8 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   uint8_t buffer[1024];
   size_t remaining = expectedSize;
   uint32_t lastData = millis();
+  const uint32_t startedAt = millis();
+  uint8_t quartersSaid = 0;
   while (remaining > 0) {
     const size_t available = stream->available();
     if (!available) {
@@ -423,7 +436,9 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
         abortUpdate();
         http.end();
         reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"connection_lost"})");
-        return false;
+        return notInstalled(version, String("the download stopped at ") +
+                                         String((expectedSize - remaining) * 100 / expectedSize) +
+                                         " % (connection lost); the next check tries again");
       }
       delay(1);
       continue;
@@ -435,7 +450,7 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
       abortUpdate();
       http.end();
       reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"read_failed"})");
-      return false;
+      return notInstalled(version, "reading the download failed; the next check tries again");
     }
     lastData = millis();
     sha256.update(buffer, count);
@@ -443,27 +458,32 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
       abortUpdate();
       http.end();
       reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"flash_write_failed"})");
-      return false;
+      return notInstalled(version, "writing to flash failed");
     }
     remaining -= count;
+    const uint8_t quarters = static_cast<uint8_t>((expectedSize - remaining) * 4 / expectedSize);
+    if (quarters > quartersSaid && quarters < 4) {
+      quartersSaid = quarters;
+      say(false, String("Update ") + version + ": " + String(quarters * 25) + " % downloaded", true);
+    }
   }
   http.end();
   reportEvent(eventId("downloaded"), releaseId, "download_completed");
 
   if (!sha256.finish().equalsIgnoreCase(expectedSha)) {
-    lastError_ = "OTA SHA-256 mismatch";
     abortUpdate();
     reportEvent(eventId("integrity"), releaseId, "integrity_failure");
-    return false;
+    return notInstalled(version, "OTA SHA-256 mismatch: the download was damaged");
   }
   reportEvent(eventId("install"), releaseId, "install_started");
   if (!Update.end(true)) {
-    lastError_ = "OTA application image rejected";
     reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"image_rejected"})");
-    return false;
+    return notInstalled(version, "OTA application image rejected");
   }
   reportEvent(eventId("installed"), releaseId, "installed");
   NextIoTSettings::put(kPendingKey, String(releaseId) + ":" + String(buildNumber));
+  say(false, String("Update ") + version + " downloaded in " + String((millis() - startedAt + 500) / 1000) +
+                 " s and checked: restarting into it");
   delay(250);
   ESP.restart();
   return true;
@@ -507,10 +527,14 @@ void NextIoTOtaClient::settlePendingBoot() {
   bool settled;
   if (buildNumber == config_.currentBuildNumber) {
     settled = confirmBoot(releaseId);
+    if (settled) say(false, String("Running ") + config_.currentVersion + " after the update: confirmed to the server");
   } else {
     // Still running the old build: the new image never came up and the
     // bootloader went back to this one.
     settled = reportEvent(eventId("boot-failed"), releaseId, "boot_failed");
+    if (settled) {
+      say(true, String("The update (build ") + buildNumber + ") did not start: back on " + config_.currentVersion);
+    }
   }
   if (settled) NextIoTSettings::remove(kPendingKey);
 }
