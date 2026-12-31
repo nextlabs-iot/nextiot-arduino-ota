@@ -70,6 +70,8 @@ bool NextIoTOta::begin() {
   config.rollbackSupported = true;
 #endif
   NextIoTCore& iot = iot_;
+  // Online the way the core is: Wi-Fi, or the sketch's network check.
+  config.networkConnected = [&iot]() { return iot.networkConnected(); };
   config.onProgress = [&iot](bool warn, const String& message, bool downloading) {
     iot.log(warn ? NextIoTCore::Warn : NextIoTCore::Info, message);
     // An update holds loop() and ends in a restart: send the line now, but
@@ -94,7 +96,7 @@ void NextIoTOta::online() {
   // After a deep-sleep wake, sleeping() checks at the project's interval
   // instead of on every wake.
   if (client_ && !iot_.wokeFromSleep()) {
-    client_->loop();  // checks on its first call with Wi-Fi up
+    client_->loop();  // checks on its first call online
     looped_ = true;
   }
 }

@@ -61,8 +61,26 @@ they share file names, and Arduino would pick one of the two copies.
 | `lastError()`, `client()` | Why the last check failed; the update client |
 | `NextIoTCaChanges ca(iot)` | Let the Certificates page change the device's CA (`set_ca`) |
 
-Without a CA and without `setKey()`, the device trusts the key it sees on its
-first update and refuses anything not signed with it afterwards.
+On a device online through the core's `setNetworkCheck()` (an ESP32 on
+Ethernet) updates work the same: they check when that says online, and the
+first boot of a new build counts as healthy once it gets online that way.
+
+The device needs a way to trust the signing key: either the server's CA
+(`https://`, verified), and it keeps the key it sees on its first update, or
+`setKey()`. Without both it refuses updates. Afterwards it refuses anything
+not signed with that key.
+
+**Task watchdog (ESP32).** If the sketch has put its loop on the task
+watchdog, the update resets it after every piece it receives and after each
+longer step, but not while nothing arrives. Give the watchdog 60 s: a
+download gives up after 20 s without data, and one request on a weak link can
+take up to about 35 s. The library never changes the watchdog's settings.
+
+**An older version** is installed only when the server asks for a rollback and
+the device verified the server (`https://` with a CA); otherwise the device
+keeps its version and `lastError()` says so. **Install version** in the
+console asks for one only on a NextIoT server updated after this release
+(December 2026); **Roll back** on a rollout always does.
 
 ## Examples
 

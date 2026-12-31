@@ -13,6 +13,7 @@
 // themselves only build where the core can write a new image.
 #if NEXTIOT_ESP32
 #include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
 #include <Update.h>
 #elif NEXTIOT_ESP8266
 #include <Updater.h>
@@ -121,6 +122,26 @@ void abortUpdate() {
 #endif
 }
 
+// An install holds the caller's task for as long as the download takes. If
+// the sketch put that task on the ESP32's task watchdog (enableLoopWDT(), or
+// esp_task_wdt_add()), only that task can reset it, so the install does: after
+// each piece of work that finished, never while it waits for data. A task that
+// is not on the watchdog is left alone, and its settings are never changed.
+class TaskWatchdog {
+ public:
+#if NEXTIOT_ESP32
+  TaskWatchdog() : watched_(esp_task_wdt_status(nullptr) == ESP_OK) {}
+  void feed() const {
+    if (watched_) esp_task_wdt_reset();
+  }
+
+ private:
+  const bool watched_;
+#else
+  void feed() const {}
+#endif
+};
+
 class Sha256 {
  public:
   void update(const uint8_t* data, size_t length) { sha_.update(data, length); }
@@ -193,7 +214,7 @@ void NextIoTOtaClient::checkHealth() {
     const esp_partition_t* running = esp_ota_get_running_partition();
     if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
-      // Never reached the server: this build is broken (Wi-Fi, TLS, a crash
+      // Never reached the server: this build is broken (network, TLS, a crash
       // loop that still returns here). Go back to the build that worked.
       esp_ota_mark_app_invalid_rollback_and_reboot();
     }
@@ -203,7 +224,7 @@ void NextIoTOtaClient::checkHealth() {
 
 void NextIoTOtaClient::loop() {
   checkHealth();
-  const bool connected = WiFi.status() == WL_CONNECTED;
+  const bool connected = config_.networkConnected ? config_.networkConnected() : WiFi.status() == WL_CONNECTED;
   if (connected && (
           !wasConnected_ ||
           static_cast<int32_t>(millis() - nextCheckAt_) >= 0)) {
@@ -269,6 +290,9 @@ bool NextIoTOtaClient::checkNow() {
   }
   NextIoTTransport transport(config_.rootCaPem);
   HTTPClient http;
+  // Closed for good by end(): a kept connection would take the memory (about
+  // 45 KB with TLS on an ESP32) that the events and the download below need.
+  http.setReuse(false);
   if (!transport.begin(http, config_.apiBaseUrl + "/ota/check", &lastError_)) {
     return false;
   }
@@ -307,15 +331,14 @@ bool NextIoTOtaClient::checkNow() {
       NextIoTSettings::remove(kIntervalKey);
     }
   }
+  const String responseBody = status == 200 ? http.getString() : String();
   if (status == 200 || status == 204) {
+    http.end();  // before the event that settlePendingBoot() sends
     // The server answered an authenticated request over TLS, so the network
     // stack and credentials of this image work: that is the health check.
     settlePendingBoot();
   }
-  if (status == 204) {
-    http.end();
-    return true;
-  }
+  if (status == 204) return true;
   if (status != 200) {
     if (status < 0) {
       lastError_ = String("Could not reach the server (") + HTTPClient::errorToString(status) + ")";
@@ -328,8 +351,6 @@ bool NextIoTOtaClient::checkNow() {
     http.end();
     return false;
   }
-  const String responseBody = http.getString();
-  http.end();
   return installOffer(responseBody);
 }
 
@@ -347,6 +368,8 @@ bool NextIoTOtaClient::notInstalled(const String& version, const String& error) 
 
 
 bool NextIoTOtaClient::installOffer(const String& responseBody) {
+  const TaskWatchdog watchdog;
+  watchdog.feed();
   const NextIoTJson offer = NextIoTJson::parse(responseBody);
   if (!offer.isObject()) {
     lastError_ = "Invalid OTA response JSON";
@@ -360,8 +383,13 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const uint32_t buildNumber = offer["build_number"].uint();
   // For messages only: what is installed is decided by the signed manifest.
   const String version = offer["version"].str().length() ? offer["version"].str() : String(buildNumber);
+  // Every event is a request of its own, up to a TLS handshake long.
+  const auto report = [&](const char* kind, const char* type, const String& details = "{}") {
+    reportEvent(eventId(kind), releaseId, type, details);
+    watchdog.feed();
+  };
   if (!verifyManifest(manifestPayload, signature, signingKeyId, offeredKey)) {
-    reportEvent(eventId("signature"), releaseId, "signature_failure");
+    report("signature", "signature_failure");
     return notInstalled(version, lastError_.length() ? lastError_ : String("OTA signature verification failed"));
   }
 
@@ -385,7 +413,7 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   const String expectedSha = selected["sha256"].str();
   const size_t expectedSize = selected["size_bytes"].uint();
   if (!expectedSize || expectedSha.length() != 64) {
-    reportEvent(eventId("manifest"), releaseId, "download_failed", R"({"error_code":"artifact_not_in_manifest"})");
+    report("manifest", "download_failed", R"({"error_code":"artifact_not_in_manifest"})");
     return notInstalled(version, "OTA artifact missing from signed manifest");
   }
 
@@ -398,26 +426,31 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
 
   say(false, String("Update ") + version + " found (" + String((expectedSize + 1023) / 1024) +
                  " KB): downloading; the device restarts into it when done");
+  watchdog.feed();
+  // One connection at a time: the events go out before the download opens its
+  // own and after it is closed. Many boards have no memory for a second one.
+  report("download", "download_started");
   NextIoTTransport transport(config_.rootCaPem);
   HTTPClient http;
+  http.setReuse(false);
   if (!transport.begin(http, downloadUrl)) {
-    reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"bad_download_url"})");
+    report("download", "download_failed", R"({"error_code":"bad_download_url"})");
     return notInstalled(version, "the download address is not valid");
   }
   http.addHeader("Authorization", String("Bearer ") + token);
   http.addHeader("X-NextIoT-Device-Id", config_.deviceId);
   http.addHeader("X-NextIoT-Device-Secret", config_.deviceSecret);
   const int status = http.GET();
+  watchdog.feed();
   if (status != 200) {
     http.end();
-    reportEvent(eventId("download"), releaseId, "download_failed", String(R"({"error_code":"http_)") + status + "\"}");
+    report("download", "download_failed", String(R"({"error_code":"http_)") + status + "\"}");
     return notInstalled(version, status < 0 ? String("download failed (") + HTTPClient::errorToString(status) + ")"
                                             : String("download answered HTTP ") + status);
   }
-  reportEvent(eventId("download"), releaseId, "download_started");
   if (!Update.begin(expectedSize)) {
     http.end();
-    reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"no_space_for_update"})");
+    report("install", "install_failed", R"({"error_code":"no_space_for_update"})");
     return notInstalled(version, "OTA application does not fit the available update partition");
   }
 
@@ -431,11 +464,13 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
   while (remaining > 0) {
     const size_t available = stream->available();
     if (!available) {
+      // Not fed while nothing arrives: that is what a watchdog is for.
       if (!http.connected() || millis() - lastData > kDownloadStallMs) {
         // The connection dropped or stalled: give up instead of hanging.
         abortUpdate();
         http.end();
-        reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"connection_lost"})");
+        watchdog.feed();
+        report("download", "download_failed", R"({"error_code":"connection_lost"})");
         return notInstalled(version, String("the download stopped at ") +
                                          String((expectedSize - remaining) * 100 / expectedSize) +
                                          " % (connection lost); the next check tries again");
@@ -449,7 +484,7 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
     if (!count) {
       abortUpdate();
       http.end();
-      reportEvent(eventId("download"), releaseId, "download_failed", R"({"error_code":"read_failed"})");
+      report("download", "download_failed", R"({"error_code":"read_failed"})");
       return notInstalled(version, "reading the download failed; the next check tries again");
     }
     lastData = millis();
@@ -457,10 +492,11 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
     if (Update.write(buffer, count) != count) {
       abortUpdate();
       http.end();
-      reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"flash_write_failed"})");
+      report("install", "install_failed", R"({"error_code":"flash_write_failed"})");
       return notInstalled(version, "writing to flash failed");
     }
     remaining -= count;
+    watchdog.feed();
     const uint8_t quarters = static_cast<uint8_t>((expectedSize - remaining) * 4 / expectedSize);
     if (quarters > quartersSaid && quarters < 4) {
       quartersSaid = quarters;
@@ -468,19 +504,21 @@ bool NextIoTOtaClient::installOffer(const String& responseBody) {
     }
   }
   http.end();
-  reportEvent(eventId("downloaded"), releaseId, "download_completed");
+  report("downloaded", "download_completed");
 
   if (!sha256.finish().equalsIgnoreCase(expectedSha)) {
     abortUpdate();
-    reportEvent(eventId("integrity"), releaseId, "integrity_failure");
+    report("integrity", "integrity_failure");
     return notInstalled(version, "OTA SHA-256 mismatch: the download was damaged");
   }
-  reportEvent(eventId("install"), releaseId, "install_started");
-  if (!Update.end(true)) {
-    reportEvent(eventId("install"), releaseId, "install_failed", R"({"error_code":"image_rejected"})");
+  report("install", "install_started");
+  const bool accepted = Update.end(true);  // reads the whole image back
+  watchdog.feed();
+  if (!accepted) {
+    report("install", "install_failed", R"({"error_code":"image_rejected"})");
     return notInstalled(version, "OTA application image rejected");
   }
-  reportEvent(eventId("installed"), releaseId, "installed");
+  report("installed", "installed");
   NextIoTSettings::put(kPendingKey, String(releaseId) + ":" + String(buildNumber));
   say(false, String("Update ") + version + " downloaded in " + String((millis() - startedAt + 500) / 1000) +
                  " s and checked: restarting into it");

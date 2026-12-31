@@ -2,6 +2,58 @@
 
 The library is pre-1.0: the API can still change between minor versions.
 
+## 0.8.1
+
+- **Fixed: an update could fail, or restart the device, when memory was
+  short.** During an update the library had up to three HTTPS connections open
+  at once: the check, the download, and one for each report to the server. A
+  TLS connection takes about 45 KB on an ESP32. A board without room for the
+  second one could not download ("connection refused"), or could not confirm
+  the new build, so the console showed "Restarting" and accepted no other
+  version until the update timed out. Now every connection is closed before
+  the next one opens.
+- `download_started` is therefore reported just before the download is
+  requested, not after its first answer. A download the server refuses is
+  still reported as `download_failed` right after it.
+
+## 0.8.0
+
+- **Online without Wi-Fi: Ethernet.** `setNetworkCheck(online)`, called
+  before `begin()`, tells the library how to see that the device is online
+  when it is not on Wi-Fi, first of all an ESP32 on Ethernet (`ETH.h`, such
+  as a LAN8720). Until now "online" meant Wi-Fi joined, so a board on a cable
+  sent nothing and never checked for updates. With a check, sending, the
+  outbox, logs, commands, MQTT, deep sleep and updates (the check, the
+  download and the first boot of a new build, with its rollback) all ask it.
+  New: `networkConnected()`, and `hasNetworkCheck()`; `wifiConnected()`
+  stays, as the same call.
+- With a network check the library never starts or configures Wi-Fi:
+  `setWifi()` is ignored with a warning, the phone setup page does not open,
+  `set_wifi` and `nextiot wifi` are refused, and `switchWifi()` returns
+  `false`. An ESP32 that makes the Ethernet clock itself cannot run Wi-Fi
+  beside it (erratum CLK-3.22). `wifiRssi()` is 0, and errors say "Network
+  is not connected".
+- New example **EthernetGateway**: an ESP32 with a LAN8720 sending data and
+  taking signed updates over Ethernet. The README ("Online without Wi-Fi")
+  explains why such a sketch calls `bootloader_random_enable()`: with the
+  radio off, TLS needs another source of random numbers.
+- Sketches without `setNetworkCheck()` behave exactly as before.
+
+## 0.7.2
+
+- **Fixed: an update over a slow link could restart an ESP32 that uses the
+  task watchdog.** When the sketch had put its loop on the watchdog
+  (`enableLoopWDT()` or `esp_task_wdt_add()`), nothing reset it while an
+  update downloaded, so a download longer than the watchdog's time ended in
+  a restart, and the next check began again. The device now resets the
+  watchdog after every piece it receives and after each longer step. It does
+  not while nothing arrives, so a download that hangs is still caught: the
+  device gives up after 20 s without data. Sketches without the watchdog
+  behave as before, and the library never changes the watchdog's settings.
+- The README says which watchdog time fits an update, and what a device needs
+  before it goes back to an older version: the server must ask for a rollback
+  over verified HTTPS. The protection itself has not changed.
+
 ## 0.7.1
 
 - **Updates say what they do.** An update used to download, install and

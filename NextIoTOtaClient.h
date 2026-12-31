@@ -71,6 +71,9 @@ struct NextIoTOtaConfig {
   // checks that find nothing say nothing. NextIoT OTA writes these to the log.
   // `downloading`: said while the download's connection is open.
   std::function<void(bool warn, const String& message, bool downloading)> onProgress;
+  // Whether the device is online. Empty: WiFi.status() says. NextIoT OTA
+  // passes the core's networkConnected(), so Ethernet works the same.
+  std::function<bool()> networkConnected;
 };
 
 
@@ -87,7 +90,7 @@ class NextIoTOtaClient {
 
   void begin();
   void loop();
-  // Must run even without Wi-Fi; rollback health is independent of networking.
+  // Must run even offline; rollback health is independent of networking.
   void checkHealth();
   bool checkNow();
   bool reportEvent(
@@ -102,7 +105,7 @@ class NextIoTOtaClient {
   // The CA to verify the server with from now on (nullptr: do not verify).
   // The text must outlive the client, as the one in the config does.
   void setRootCa(const char* pem) { config_.rootCaPem = pem; }
-  // Why the last check did not go through ("" when it did): no Wi-Fi, a
+  // Why the last check did not go through ("" when it did): offline, a
   // transport problem, or the server's own reason (for example a firmware
   // project that does not match the device's profile).
   const String& lastError() const { return lastError_; }
